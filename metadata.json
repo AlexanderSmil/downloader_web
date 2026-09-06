@@ -1,0 +1,6 @@
+{
+  "name": "YouTube Downloader",
+  "description": "Batch YouTube downloader with quality presets, multi-threaded workers, real-time progress, log console, and CLI & PyQt6 controls powered by yt-dlp.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
