@@ -1,5 +1,6 @@
 import React, { useRef } from "react";
 import {
+  isActiveStatus,
   DownloadConfig,
   DownloadItem,
   LogEntry,
@@ -45,7 +46,7 @@ export const PyQt6Replica: React.FC<PyQt6ReplicaProps> = ({
   };
 
   const hasRunning = items.some(
-    (i) => i.status === "running" || i.status === "starting" || i.status === "downloading"
+    (i) => isActiveStatus(i.status)
   );
 
   return (
@@ -245,21 +246,11 @@ export const PyQt6Replica: React.FC<PyQt6ReplicaProps> = ({
               <input
                 type="text"
                 value={config.ffmpegPath}
-                onChange={(e) =>
-                  setConfig((prev) => ({ ...prev, ffmpegPath: e.target.value }))
-                }
-                placeholder="Optional: path to ffmpeg.exe"
+                readOnly
+                title="Set FFMPEG_PATH on the server to change this"
+                placeholder="ffmpeg not found"
                 className="flex-1 px-2 py-0.5 bg-[#0B0F1A] border border-slate-700 rounded text-xs text-slate-200"
               />
-              <button
-                type="button"
-                onClick={() =>
-                  setConfig((prev) => ({ ...prev, ffmpegPath: "/usr/bin/ffmpeg" }))
-                }
-                className="px-2.5 py-0.5 bg-[#1f283d] hover:bg-[#28344e] border border-slate-600/80 rounded text-xs text-slate-200 cursor-pointer"
-              >
-                Detect
-              </button>
             </div>
           </div>
         </fieldset>
@@ -285,9 +276,7 @@ export const PyQt6Replica: React.FC<PyQt6ReplicaProps> = ({
               ) : (
                 items.map((item) => {
                   const isRunning =
-                    item.status === "running" ||
-                    item.status === "starting" ||
-                    item.status === "downloading";
+                    isActiveStatus(item.status);
                   const isPaused = item.status === "paused";
                   const isDone = item.status === "completed";
                   const isFailed = item.status === "failed";

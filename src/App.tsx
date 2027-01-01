@@ -10,6 +10,7 @@ import { PyQt6Replica } from "./components/PyQt6Replica";
 import { CliAndScriptViewer } from "./components/CliAndScriptViewer";
 import { FileLibraryModal } from "./components/FileLibraryModal";
 import {
+  isActiveStatus,
   DownloadConfig,
   DownloadItem,
   DownloadedFile,
@@ -32,7 +33,7 @@ export default function App() {
     fragmentThreads: 0,
     resume: true,
     allowPlaylist: false,
-    ffmpegPath: "/usr/bin/ffmpeg",
+    ffmpegPath: "",
     extractMp3: false,
   });
 
@@ -219,6 +220,7 @@ export default function App() {
       };
     });
 
+    const previousItems = items;
     setItems(newItems);
     setBatchNotice(null);
 
@@ -230,10 +232,12 @@ export default function App() {
       });
 
       if (!res.ok) {
-        const data = await res.json();
+        const data = await res.json().catch(() => ({}));
+        setItems(previousItems);
         alert(data.error || "Failed to start batch");
       }
     } catch (err: any) {
+      setItems(previousItems);
       alert(`Error starting batch: ${err.message}`);
     }
   };
@@ -243,9 +247,7 @@ export default function App() {
     if (!item) return;
 
     const isRunning =
-      item.status === "running" ||
-      item.status === "starting" ||
-      item.status === "downloading";
+      isActiveStatus(item.status);
 
     if (isRunning) {
       // Pause
@@ -268,7 +270,22 @@ export default function App() {
     await fetch("/api/batch/pause-all", { method: "POST" });
   };
 
-  const handleRemoveItem = (url: string) => {
+  const handleRemoveItem = async (url: string) => {
+    try {
+      const res = await fetch("/api/batch/remove", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ url }),
+      });
+      // 404 means the item was never submitted to the server.
+      if (!res.ok && res.status !== 404) {
+        alert("Failed to remove task");
+        return;
+      }
+    } catch (err: any) {
+      alert(`Failed to remove task: ${err.message}`);
+      return;
+    }
     setItems((prev) => prev.filter((i) => i.url !== url));
   };
 
@@ -302,9 +319,7 @@ export default function App() {
   // Check if any are currently downloading
   const isRunningBatch = items.some(
     (i) =>
-      i.status === "running" ||
-      i.status === "starting" ||
-      i.status === "downloading"
+      isActiveStatus(i.status)
   );
 
   return (
@@ -318,9 +333,7 @@ export default function App() {
         activeDownloadsCount={
           items.filter(
             (i) =>
-              i.status === "running" ||
-              i.status === "starting" ||
-              i.status === "downloading"
+              isActiveStatus(i.status)
           ).length
         }
       />

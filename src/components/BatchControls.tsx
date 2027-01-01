@@ -1,6 +1,6 @@
 import React from "react";
 import { Play, Pause, RotateCcw, CheckCircle2, AlertCircle } from "lucide-react";
-import { DownloadItem } from "../types";
+import { isActiveStatus, DownloadItem } from "../types";
 
 interface BatchControlsProps {
   items: DownloadItem[];
@@ -19,7 +19,7 @@ export const BatchControls: React.FC<BatchControlsProps> = ({
 }) => {
   const total = items.length;
   const running = items.filter(
-    (i) => i.status === "running" || i.status === "starting" || i.status === "downloading"
+    (i) => isActiveStatus(i.status)
   ).length;
   const completed = items.filter((i) => i.status === "completed").length;
   const paused = items.filter((i) => i.status === "paused").length;

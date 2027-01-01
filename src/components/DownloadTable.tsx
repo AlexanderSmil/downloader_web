@@ -11,7 +11,7 @@ import {
   Film,
   Trash2,
 } from "lucide-react";
-import { DownloadItem } from "../types";
+import { isActiveStatus, DownloadItem } from "../types";
 
 interface DownloadTableProps {
   items: DownloadItem[];
@@ -56,7 +56,7 @@ export const DownloadTable: React.FC<DownloadTableProps> = ({
           </thead>
           <tbody className="divide-y divide-slate-800/50">
             {items.map((item) => {
-              const isRunning = item.status === "running" || item.status === "starting" || item.status === "downloading";
+              const isRunning = isActiveStatus(item.status);
               const isPaused = item.status === "paused";
               const isCompleted = item.status === "completed";
               const isFailed = item.status === "failed";
@@ -145,7 +145,7 @@ export const DownloadTable: React.FC<DownloadTableProps> = ({
                         </span>
                       </div>
 
-                      <div className="text-[10px] text-slate-500 font-mono truncate max-w-[180px]">
+                      <div className="text-[10px] text-slate-500 font-mono truncate max-w-[180px]" title={item.statusText}>
                         {item.statusText || item.status}
                       </div>
                     </div>

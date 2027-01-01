@@ -9,6 +9,10 @@ export type DownloadItemStatus =
   | 'paused' 
   | 'failed';
 
+export function isActiveStatus(status: string): boolean {
+  return status === 'running' || status === 'starting' || status === 'downloading' || status === 'post-processing';
+}
+
 export interface DownloadConfig {
   outputDir: string;
   quality: QualityPreset;
