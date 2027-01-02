@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { Folder, Film, Shield, ChevronDown, ChevronUp, KeyRound } from "lucide-react";
+import { Folder, Shield, ChevronDown, ChevronUp, KeyRound } from "lucide-react";
 import { DownloadConfig } from "../types";
 
 interface PathsSectionProps {
@@ -58,7 +58,7 @@ export const PathsSection: React.FC<PathsSectionProps> = ({
                 setConfig((prev) => ({ ...prev, outputDir: e.target.value }))
               }
               disabled={disabled}
-              placeholder="Output folder path (e.g. ./downloads or /app/downloads)"
+              placeholder="Output folder path (e.g. ./downloads/music)"
               className="flex-1 h-8 px-2.5 text-xs font-mono bg-[#0B0F1A] border border-slate-800 rounded focus:outline-hidden focus:border-blue-500 focus:ring-1 focus:ring-blue-500 text-slate-200 placeholder:text-slate-600"
             />
             <button
@@ -88,25 +88,12 @@ export const PathsSection: React.FC<PathsSectionProps> = ({
               id="ffmpeg-path-input"
               type="text"
               value={config.ffmpegPath}
-              onChange={(e) =>
-                setConfig((prev) => ({ ...prev, ffmpegPath: e.target.value }))
-              }
+              readOnly
+                title="Set FFMPEG_PATH on the server to change this"
               disabled={disabled}
-              placeholder="Optional: path to ffmpeg (defaults to /usr/bin/ffmpeg)"
+              placeholder="ffmpeg not found"
               className="flex-1 h-8 px-2.5 text-xs font-mono bg-[#0B0F1A] border border-slate-800 rounded focus:outline-hidden focus:border-blue-500 focus:ring-1 focus:ring-blue-500 text-slate-200 placeholder:text-slate-600"
             />
-            <button
-              id="btn-detect-ffmpeg"
-              type="button"
-              disabled={disabled}
-              onClick={() =>
-                setConfig((prev) => ({ ...prev, ffmpegPath: "/usr/bin/ffmpeg" }))
-              }
-              className="px-2.5 py-1 text-[11px] font-medium font-mono text-slate-300 hover:text-white bg-[#131929] hover:bg-slate-800 border border-slate-700/80 rounded transition-all shrink-0 flex items-center gap-1.5"
-            >
-              <Film className="w-3 h-3 text-slate-400" />
-              <span>DETECT</span>
-            </button>
           </div>
         </div>
 
