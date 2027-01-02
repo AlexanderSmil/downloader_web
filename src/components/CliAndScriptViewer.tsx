@@ -34,7 +34,7 @@ export const CliAndScriptViewer: React.FC<CliAndScriptViewerProps> = ({
   const buildCliCommand = () => {
     const parts = ["python youtube_downloader.py"];
 
-    if (config.outputDir && config.outputDir !== "/app/downloads") {
+    if (config.outputDir) {
       parts.push(`-o "${config.outputDir}"`);
     }
 
@@ -50,8 +50,8 @@ export const CliAndScriptViewer: React.FC<CliAndScriptViewerProps> = ({
       parts.push(`--fragment-threads ${config.fragmentThreads}`);
     }
 
-    if (config.resume) {
-      parts.push("--resume");
+    if (!config.resume) {
+      parts.push("--no-resume");
     }
 
     if (config.allowPlaylist) {

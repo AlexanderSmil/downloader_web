@@ -42,7 +42,7 @@ import threading
 from dataclasses import dataclass
 from pathlib import Path
 from argparse import ArgumentParser
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from typing import Dict, List, Optional
 
 import yt_dlp  # type: ignore
@@ -118,7 +118,9 @@ def build_ydl_opts(
     no_warnings=False so progress is streamed to stdout.
     """
     format_str = quality_to_format(cfg.quality)
-    outtmpl = os.path.join(cfg.output_dir, "%(title)s [%(id)s].%(ext)s")
+    if cfg.extract_mp3:
+        format_str = "bestaudio/best"
+    outtmpl = os.path.join(cfg.output_dir.replace("%", "%%"), "%(title)s [%(id)s].%(ext)s")
 
     opts: Dict = {
         "outtmpl": outtmpl,
@@ -134,8 +136,7 @@ def build_ydl_opts(
         opts["merge_output_format"] = "mp4"
     if cfg.ffmpeg_path:
         opts["ffmpeg_location"] = cfg.ffmpeg_path
-    if resume:
-        opts["continuedl"] = True
+    opts["continuedl"] = bool(resume)
     if cfg.fragment_threads and cfg.fragment_threads > 0:
         opts["concurrent_fragment_downloads"] = int(cfg.fragment_threads)
     if cfg.extract_mp3:
@@ -153,28 +154,36 @@ def build_ydl_opts(
 # GUI
 # ---------------------------------------------------------------------------
 
-from PyQt6.QtCore import QThread, pyqtSignal  # noqa: E402
-from PyQt6.QtWidgets import (  # noqa: E402
-    QApplication,
-    QWidget,
-    QVBoxLayout,
-    QHBoxLayout,
-    QLabel,
-    QTextEdit,
-    QPushButton,
-    QLineEdit,
-    QFileDialog,
-    QMessageBox,
-    QComboBox,
-    QSpinBox,
-    QCheckBox,
-    QTableWidget,
-    QTableWidgetItem,
-    QProgressBar,
-    QHeaderView,
-    QAbstractItemView,
-    QGroupBox,
-)
+try:
+    from PyQt6.QtCore import QThread, pyqtSignal
+    from PyQt6.QtWidgets import (
+        QApplication,
+        QWidget,
+        QVBoxLayout,
+        QHBoxLayout,
+        QLabel,
+        QTextEdit,
+        QPushButton,
+        QLineEdit,
+        QFileDialog,
+        QMessageBox,
+        QComboBox,
+        QSpinBox,
+        QCheckBox,
+        QTableWidget,
+        QTableWidgetItem,
+        QProgressBar,
+        QHeaderView,
+        QAbstractItemView,
+        QGroupBox,
+    )
+    _QT_IMPORT_ERROR = None
+except ImportError as exc:  # The CLI works without PyQt6.
+    _QT_IMPORT_ERROR = exc
+    QThread = QWidget = object
+
+    def pyqtSignal(*_args):
+        return None
 
 
 class PauseRequested(Exception):
@@ -239,12 +248,15 @@ class DownloadWorker(QThread):
     def run(self) -> None:
         try:
             self.log.emit(self.url, "starting")
+            if self._pause_requested:
+                raise PauseRequested("Paused by user")
             with yt_dlp.YoutubeDL(self._make_ydl_opts()) as ydl:
                 ydl.download([self.url])
             self.completed.emit(self.url, "done")
-        except PauseRequested as e:
-            self.paused.emit(self.url, str(e))
         except Exception as e:
+            if isinstance(e, PauseRequested) or self._pause_requested:
+                self.paused.emit(self.url, "Paused by user")
+                return
             msg = str(e).strip() or repr(e)
             self.log.emit(self.url, f"ERROR: {msg}")
             self.failed.emit(self.url, msg)
@@ -265,6 +277,7 @@ class YouTubeDownloaderGUI(QWidget):
         self._force_resume_by_url: Dict[str, bool] = {}
         self._cfg: Optional[DownloadConfig] = None
         self._batch_active = False
+        self._closing = False
 
         self._build_ui()
 
@@ -304,6 +317,7 @@ class YouTubeDownloaderGUI(QWidget):
         self.frag_spin.setValue(0)
 
         self.chk_resume = QCheckBox("Resume")
+        self.chk_resume.setChecked(True)
         self.chk_allow_playlist = QCheckBox("Allow playlists")
         self.chk_extract_mp3 = QCheckBox("Extract MP3 (ffmpeg)")
 
@@ -360,7 +374,7 @@ class YouTubeDownloaderGUI(QWidget):
         controls = QHBoxLayout()
         self.btn_start = QPushButton("Start batch")
         self.btn_start.clicked.connect(self.start_download)
-        self.btn_pause_all = QPushButton("Pause all running")
+        self.btn_pause_all = QPushButton("Pause all")
         self.btn_pause_all.clicked.connect(self.pause_all_running)
         self.btn_pause_all.setEnabled(False)
         controls.addWidget(self.btn_start)
@@ -381,7 +395,7 @@ class YouTubeDownloaderGUI(QWidget):
         if not path:
             return
         try:
-            with open(path, "r", encoding="utf-8") as f:
+            with open(path, "r", encoding="utf-8-sig") as f:
                 lines = []
                 for line in f:
                     s = line.strip()
@@ -486,8 +500,15 @@ class YouTubeDownloaderGUI(QWidget):
     def _running_count(self) -> int:
         return sum(1 for s in self._state_by_url.values() if s == "running")
 
+    def _release_worker(self, url: str) -> None:
+        # The result signal is emitted just before run() returns; wait so the
+        # QThread is never destroyed while still running.
+        worker = self._workers_by_url.pop(url, None)
+        if worker is not None:
+            worker.wait()
+
     def _check_batch_done(self) -> None:
-        if not self._batch_active:
+        if not self._batch_active or self._closing:
             return
         if self._running_count() > 0:
             return
@@ -522,7 +543,7 @@ class YouTubeDownloaderGUI(QWidget):
         worker.start()
 
     def _schedule_next(self) -> None:
-        if not self._batch_active or self._cfg is None:
+        if not self._batch_active or self._cfg is None or self._closing:
             return
         capacity = max(0, self._cfg.workers - self._running_count())
         if capacity <= 0:
@@ -534,6 +555,9 @@ class YouTubeDownloaderGUI(QWidget):
     def _resume_url(self, url: str) -> None:
         if self._cfg is None:
             return
+        if not self._batch_active:
+            self._batch_active = True
+            self._set_controls_running(True)
         if self._running_count() >= self._cfg.workers:
             self._state_by_url[url] = "queued"
             self._force_resume_by_url[url] = True
@@ -575,7 +599,11 @@ class YouTubeDownloaderGUI(QWidget):
             ffmpeg_path=ffmpeg_path,
             extract_mp3=bool(self.chk_extract_mp3.isChecked()),
         )
-        os.makedirs(self._cfg.output_dir, exist_ok=True)
+        try:
+            os.makedirs(self._cfg.output_dir, exist_ok=True)
+        except OSError as e:
+            QMessageBox.critical(self, "Error", f"Cannot create output folder:\n{e}")
+            return
 
         self._batch_active = True
         self.log_text.clear()
@@ -587,11 +615,17 @@ class YouTubeDownloaderGUI(QWidget):
         self._schedule_next()
 
     def pause_all_running(self) -> None:
+        for url, state in list(self._state_by_url.items()):
+            if state == "queued":
+                self._state_by_url[url] = "paused"
+                self._set_row_status(url, "PAUSED: Paused while queued")
+                self._update_action_button(url)
         for url, worker in list(self._workers_by_url.items()):
             if self._state_by_url.get(url) == "running":
                 worker.request_pause()
                 self._set_row_status(url, "pausing...")
-        self._append_log("[GLOBAL] Pause requested for all running items")
+        self._append_log("[GLOBAL] Pause requested for all items")
+        self._check_batch_done()
 
     def toggle_pause_resume(self, url: str) -> None:
         state = self._state_by_url.get(url)
@@ -616,7 +650,7 @@ class YouTubeDownloaderGUI(QWidget):
         self._set_row_status(url, f"OK: {message}")
         self._set_row_progress(url, 100)
         self._update_action_button(url)
-        self._workers_by_url.pop(url, None)
+        self._release_worker(url)
         self._schedule_next()
         self._check_batch_done()
 
@@ -624,7 +658,7 @@ class YouTubeDownloaderGUI(QWidget):
         self._state_by_url[url] = "paused"
         self._set_row_status(url, f"PAUSED: {message}")
         self._update_action_button(url)
-        self._workers_by_url.pop(url, None)
+        self._release_worker(url)
         self._schedule_next()
         self._check_batch_done()
 
@@ -632,20 +666,38 @@ class YouTubeDownloaderGUI(QWidget):
         self._state_by_url[url] = "failed"
         self._set_row_status(url, f"FAIL: {message}")
         self._update_action_button(url)
-        self._workers_by_url.pop(url, None)
+        self._release_worker(url)
         self._schedule_next()
         self._check_batch_done()
 
     def closeEvent(self, event) -> None:
+        self._closing = True
         workers = list(self._workers_by_url.values())
         for worker in workers:
             worker.request_pause()
         for worker in workers:
             worker.wait(5000)
+        busy = [w for w in workers if w.isRunning()]
+        if busy:
+            # Destroying a running QThread aborts the process, so keep the
+            # window disabled and close for real once the workers have stopped.
+            if self.isEnabled():
+                self.setEnabled(False)
+                self.setWindowTitle("YouTube Downloader — stopping downloads...")
+            for worker in busy:
+                worker.finished.connect(self.close)
+            if not any(w.isRunning() for w in busy):
+                super().closeEvent(event)
+                return
+            event.ignore()
+            return
         super().closeEvent(event)
 
 
 def gui_main(argv: Optional[List[str]] = None) -> int:
+    if _QT_IMPORT_ERROR is not None:
+        print(f"Error: GUI requires PyQt6 (pip install PyQt6): {_QT_IMPORT_ERROR}", file=sys.stderr)
+        return 1
     app = QApplication(argv if argv is not None else sys.argv)
     window = YouTubeDownloaderGUI()
     window.show()
@@ -665,13 +717,12 @@ class DownloadCancelled(Exception):
 
 def cli_download_url(url: str, cfg: DownloadConfig) -> tuple:
     """Download a single URL (CLI). Cancellation raises DownloadCancelled."""
+    if _stop_event.is_set():
+        return (url, False, "Cancelled by user")
     try:
         def hook(d: Dict) -> None:
             if _stop_event.is_set():
                 raise DownloadCancelled("Cancelled by user")
-            status = d.get("status")
-            if status:
-                print(f"  [{url}] {status}...")
 
         opts = build_ydl_opts(
             cfg,
@@ -689,15 +740,31 @@ def cli_download_url(url: str, cfg: DownloadConfig) -> tuple:
         print(f"  [{url}] cancelled: {e}")
         return (url, False, str(e))
     except Exception as e:
+        if _stop_event.is_set():
+            print(f"  [{url}] cancelled: Cancelled by user")
+            return (url, False, "Cancelled by user")
         print(f"✗ {url}: {str(e)}")
         return (url, False, str(e))
+
+
+def _collect(future) -> bool:
+    try:
+        _, ok, _ = future.result()
+        return ok
+    except Exception as e:
+        print(f"Unhandled error: {e}", file=sys.stderr)
+        return False
+
+
+def default_output_dir() -> str:
+    return str(Path.home() / "Downloads")
 
 
 def cli_main(argv: Optional[List[str]] = None) -> int:
     parser = ArgumentParser(description="YouTube Downloader CLI (unified)")
     parser.add_argument(
-        "-o", "--output", default="/app/downloads",
-        help="Output directory (default: /app/downloads)",
+        "-o", "--output", default=default_output_dir(),
+        help="Output directory (default: ~/Downloads)",
     )
     parser.add_argument(
         "-q", "--quality", default="best",
@@ -714,8 +781,12 @@ def cli_main(argv: Optional[List[str]] = None) -> int:
         help="Extract MP3 from video (requires ffmpeg)",
     )
     parser.add_argument(
-        "--resume", action="store_true",
-        help="Resume partial downloads",
+        "--resume", dest="resume", action="store_true", default=True,
+        help="Resume partial downloads (default)",
+    )
+    parser.add_argument(
+        "--no-resume", dest="resume", action="store_false",
+        help="Restart partial downloads from the beginning",
     )
     parser.add_argument(
         "--allow-playlist", action="store_true",
@@ -732,11 +803,11 @@ def cli_main(argv: Optional[List[str]] = None) -> int:
     urls = []
     if args.file:
         try:
-            with open(args.file, "r", encoding="utf-8") as f:
+            with open(args.file, "r", encoding="utf-8-sig") as f:
                 urls = [
                     line.strip()
                     for line in f
-                    if line.strip() and not line.startswith("#")
+                    if line.strip() and not line.strip().startswith("#")
                 ]
         except Exception as e:
             print(f"Error reading file: {e}", file=sys.stderr)
@@ -759,8 +830,12 @@ def cli_main(argv: Optional[List[str]] = None) -> int:
         print(f"Error: ffmpeg path does not exist: {args.ffmpeg}", file=sys.stderr)
         return 1
 
-    output_dir = Path(args.output)
-    output_dir.mkdir(parents=True, exist_ok=True)
+    output_dir = Path(args.output).expanduser()
+    try:
+        output_dir.mkdir(parents=True, exist_ok=True)
+    except OSError as e:
+        print(f"Error: cannot create output directory: {e}", file=sys.stderr)
+        return 1
 
     cfg = DownloadConfig(
         output_dir=str(output_dir),
@@ -774,31 +849,41 @@ def cli_main(argv: Optional[List[str]] = None) -> int:
     )
 
     print(f"Downloading {len(urls)} URL(s) to {output_dir}")
-    print(f"Quality: {args.quality} | Workers: {args.workers}\n")
+    print(f"Quality: {args.quality} | Workers: {cfg.workers}\n")
 
     def handle_sigint(signum, frame) -> None:
-        if not _stop_event.is_set():
-            print("\nStopping — waiting for in-flight downloads to cancel...", file=sys.stderr)
-            _stop_event.set()
+        if _stop_event.is_set():
+            print("\nForced exit.", file=sys.stderr)
+            os._exit(130)
+        print("\nStopping — waiting for in-flight downloads to cancel (Ctrl+C again to force)...", file=sys.stderr)
+        _stop_event.set()
 
     signal.signal(signal.SIGINT, handle_sigint)
 
     successes, failures = 0, 0
     with ThreadPoolExecutor(max_workers=cfg.workers) as ex:
         futures = {ex.submit(cli_download_url, url, cfg): url for url in urls}
-        for future in as_completed(futures):
-            try:
-                _, ok, _ = future.result()
+        pending = set(futures)
+        while pending:
+            # A timeout lets the main thread handle Ctrl+C promptly on Windows too.
+            done, pending = wait(pending, timeout=0.5, return_when=FIRST_COMPLETED)
+            if _stop_event.is_set():
+                for future in list(pending):
+                    if future.cancel():
+                        pending.discard(future)
+                        failures += 1
+            for future in done:
+                ok = _collect(future)
                 if ok:
                     successes += 1
                 else:
                     failures += 1
-            except Exception as e:
-                print(f"Unhandled error: {e}", file=sys.stderr)
-                failures += 1
+
 
     print(f"\nDone: {successes} success, {failures} failed")
-    return 0 if failures == 0 or _stop_event.is_set() else 1
+    if _stop_event.is_set():
+        return 130
+    return 0 if failures == 0 else 1
 
 
 def main() -> None:
